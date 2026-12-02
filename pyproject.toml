@@ -6,12 +6,13 @@ readme = "README.md"
 authors = [
     { name = "Tianchen Wang", email = "tw17@illinois.edu" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.12"
 dependencies = [
     "mujoco==4.0.1",
     "mujoco-warp==4.0.1",
     "numpy<2",
     "rajagopal-forcebody",
+    "rsl-rl-lib==6.0.0",
     "torch==2.15.0",
     "warp-lang==1.20.0",
 ]
