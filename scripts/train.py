@@ -41,6 +41,7 @@ ap.add_argument("--entropy", type=float, default=0.0)
 ap.add_argument("--epochs", type=int, default=5)
 ap.add_argument("--mini_batches", type=int, default=4)
 ap.add_argument("--save_interval", type=int, default=100)
+ap.add_argument("--wandb", default=None, metavar="PROJECT", help="also log to Weights and Biases under this project (run name = --name); needs `uv add wandb` and `wandb login` once. The account or team is taken from the environment variable WANDB_USERNAME if set, else from the login")
 ap.add_argument("--resume", action="store_true", help="continue the run --name for another --iters iterations")
 ap.add_argument("--eval", action="store_true")
 args = ap.parse_args()
@@ -63,7 +64,8 @@ def make_env(n, **over):
 
 model_cfg = dict(class_name="MLPModel", hidden_dims=[512, 256, 128], activation="elu", obs_normalization=True)
 train_cfg = dict(
-    num_steps_per_env=args.steps_per_env, save_interval=args.save_interval, logger="tensorboard", run_name=args.name,
+    num_steps_per_env=args.steps_per_env, save_interval=args.save_interval, run_name=args.name,
+    logger=dict(class_name="WandbLogWriter", project_name=args.wandb) if (args.wandb and not args.eval) else "tensorboard",
     obs_groups=dict(actor=["policy"], critic=["policy"]),
     algorithm=dict(class_name="PPO", num_learning_epochs=args.epochs, num_mini_batches=args.mini_batches, clip_param=0.2, gamma=0.99, lam=0.95, value_loss_coef=1.0,
                    entropy_coef=args.entropy, learning_rate=args.lr, max_grad_norm=1.0, use_clipped_value_loss=True, schedule=args.schedule, desired_kl=0.01),
@@ -103,7 +105,7 @@ else:
     env.reset_idx(torch.arange(n, device=dev), torch.as_tensor(starts, device=dev))
     names, C = env.names, env.cpu.ctrl_idx
     leg = [j for j, i in enumerate(C) if names[i].split("_")[0] in ("hip", "knee", "ankle")]
-    alive = torch.ones(n, dtype=torch.bool, device=dev)
+    active = torch.ones(n, dtype=torch.bool, device=dev)       # still running: not terminated and not at the end of the clip
     surv = np.zeros(n, dtype=int)
     Q, TP, TD, ER, ACT = [], [], [], [], []
     obs = RslVecEnv(env).get_observations()
@@ -113,11 +115,11 @@ else:
         for k in range(env.T):
             a = policy(TensorDict({"policy": env.obs()}, batch_size=[n]))
             _, _, bad, trunc, info = env.step(a, auto_reset=False)
-            alive &= ~bad
             Q.append(env.qpos[:, env.adr].cpu().numpy().copy()); TP.append(info["tau_policy"].cpu().numpy().copy()); TD.append(info["tau_data"].cpu().numpy().copy())
             ER.append(info["err_rot_deg"].cpu().numpy().copy()); ACT.append(a.clamp(-1, 1).cpu().numpy().copy())
-            surv += alive.cpu().numpy()
-            if not (alive & ~trunc).any():
+            surv += (active & ~bad).cpu().numpy()
+            active &= ~(bad | trunc)
+            if not active.any():
                 break
     Q, TP, TD, ER, ACT = (np.array(x) for x in (Q, TP, TD, ER, ACT))
     q_ref = env.cpu.q_ref

@@ -44,6 +44,10 @@ print(f"device {args.device}, ground {args.ground}; clip {T} frames, {dt*1e3:.0f
 
 g = FBWarpEnv(args.xml, args.clip, N, device=args.device, ground=args.ground, action_mode="residual", rsi=False, horizon=10**9)
 g.reset_idx(torch.arange(N, device=dev), torch.as_tensor(frames, device=dev))
+if args.ground == "contact":
+    print(f"[0] contact of the CPU project: solref {np.round(g.contact_par['solref'], 4).tolist()}, solimp {np.round(g.contact_par['solimp'], 4).tolist()}; loaded frames on which the contact does not engage on the reference: {g.n_unengaged}")
+    if g.n_unengaged:
+        print("    WARNING: this is the old contact (impedance 0.9 from the first touch). Update src/rajagopal_forcebody/contact_env.py of the CPU project: on these frames the plane sits exactly at the edge of a force jump and single precision lands on either side")
 
 # 1) observation
 ob_c = []

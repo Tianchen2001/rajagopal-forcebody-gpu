@@ -36,7 +36,13 @@ class FBWarpEnv:
         self.cpu = cpu                                              # kept for the consistency checks
         z = np.load(clip, allow_pickle=False)
         self.names, self.T, self.dt = cpu.names, cpu.T, cpu.dt
-        self.m = build_model(xml, cpu.names, cpu.locked, z["q_ref"][0], [str(b) for b in z["contact_bodies"]], cpu.dt, tc=tc, contact=ground == "contact")
+        par = None
+        if ground == "contact":                                   # contact parameters are read from the CPU model, so the two can never disagree
+            gc = cpu.gp[0]
+            par = dict(solref=cpu.m.geom_solref[gc], solimp=cpu.m.geom_solimp[gc], friction=cpu.m.geom_friction[gc], condim=cpu.m.geom_condim[gc], radius=cpu.m.geom_size[gc, 0])
+            self.contact_par = par
+            self.n_unengaged = int((cpu.c_on & (cpu.c_f[..., UP] < 0.5 * rho * cpu.FW[:, :, UP].T)).sum())    # loaded frames on which the calibrated contact carries (almost) nothing
+        self.m = build_model(xml, cpu.names, cpu.locked, z["q_ref"][0], [str(b) for b in z["contact_bodies"]], cpu.dt, contact=par)
         m = self.m
         assert m.nv == cpu.m.nv and np.allclose(m.body_mass[: cpu.m.nbody], cpu.m.body_mass) and np.allclose(m.body_inertia[: cpu.m.nbody], cpu.m.body_inertia)
         tt = lambda x, dtype=torch.float32: torch.as_tensor(np.ascontiguousarray(x), dtype=dtype, device=self.device)
@@ -104,7 +110,7 @@ class FBWarpEnv:
 
     # ---- forces of frame t for the current state ---------------------------------------------------
     def apply_forces(self, action):
-        t = self.t
+        t = self.t.clamp(max=self.T - 2)                              # a world that already reached the end of the clip (only without auto-reset) keeps the last frame
         a = action.clamp(-1.0, 1.0)
         mjw.kinematics(self.mw, self.dw)                              # ankle and foot positions of the current state
         tau = torch.zeros(self.N, len(self.names), device=self.device)
@@ -128,12 +134,12 @@ class FBWarpEnv:
         return a, tau[:, self.ctrl_idx]
 
     def step(self, action, auto_reset=True):
-        t = self.t.clone()
+        t = self.t.clamp(max=self.T - 2)
         a, tau_pol = self.apply_forces(action)
         mjw.step(self.mw, self.dw)
         self.t += 1
         self.steps += 1
-        t1 = self.t
+        t1 = self.t.clamp(max=self.T - 1)
         q, v = self.qpos[:, self.adr], self.qvel[:, self.adr]
         e_rot = q[:, self.ROT] - self.q_ref[t1][:, self.ROT]
         e_pos = q[:, 3:6] - self.q_ref[t1][:, 3:6]
@@ -144,7 +150,7 @@ class FBWarpEnv:
             rew = rew - self.rate_w * ((action - self.a_prev)**2).sum(1) * self.has_prev
         rew = torch.where(bad, torch.zeros_like(rew), torch.nan_to_num(rew))
         self.a_prev, self.has_prev = action.clone(), torch.ones_like(self.has_prev)
-        trunc = ~bad & ((t1 >= self.T - 1) | (self.steps >= self.horizon))
+        trunc = ~bad & ((self.t >= self.T - 1) | (self.steps >= self.horizon))
         info = dict(t=t1.clone(), err_rot_deg=torch.rad2deg(e_rot.abs().amax(1)), tau_policy=tau_pol, tau_data=self.tau_ff[t][:, self.ctrl_idx], time_outs=trunc)
         done = bad | trunc
         if auto_reset:
