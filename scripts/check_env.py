@@ -7,7 +7,7 @@
 5) closed loop: the same action sequence in both environments, state difference over time
 6) speed
 
-usage: python scripts/check_env.py <model.xml> <clip.npz> [--device cuda:0] [--ground contact|none]
+usage: python scripts/check_env.py <model.xml> <clip.npz> [--device cuda:0] [--ground contact|support|flat|spheres|none]
 """
 import argparse
 import time
@@ -15,15 +15,13 @@ import time
 import numpy as np
 import torch
 
-from rajagopal_forcebody.contact_env import FBContactEnv
-from rajagopal_forcebody.env import FBTrackEnv
-from rajagopal_forcebody_gpu.env import FBWarpEnv
+from rajagopal_forcebody_gpu.env import GROUNDS, FBWarpEnv, make_cpu
 
 ap = argparse.ArgumentParser()
 ap.add_argument("xml")
 ap.add_argument("clip")
 ap.add_argument("--device", default="cuda:0")
-ap.add_argument("--ground", default="contact", choices=["contact", "none"])
+ap.add_argument("--ground", default="contact", choices=list(GROUNDS))
 ap.add_argument("--bench_envs", type=int, default=4096)
 args = ap.parse_args()
 dev = torch.device(args.device)
@@ -31,7 +29,7 @@ dev = torch.device(args.device)
 
 def cpu_env(mode):
     kw = dict(action_mode=mode, rsi=False, horizon=10**9)
-    return FBContactEnv(args.xml, args.clip, **kw) if args.ground == "contact" else FBTrackEnv(args.xml, args.clip, **kw)
+    return make_cpu(args.xml, args.clip, args.ground, **kw)
 
 
 c_res = cpu_env("residual")
@@ -42,7 +40,7 @@ ROT = c_res.ROT
 deg = lambda x: float(np.degrees(np.abs(x).max()))
 print(f"device {args.device}, ground {args.ground}; clip {T} frames, {dt*1e3:.0f} ms; MuJoCo Warp computes in single precision, so differences near 1e-4 deg per step are round-off")
 
-g = FBWarpEnv(args.xml, args.clip, N, device=args.device, ground=args.ground, action_mode="residual", rsi=False, horizon=10**9)
+g = FBWarpEnv(args.xml, args.clip, N, device=args.device, ground=args.ground, action_mode="residual", rsi=False, horizon=10**9, cpu=c_res)
 g.reset_idx(torch.arange(N, device=dev), torch.as_tensor(frames, device=dev))
 if args.ground == "contact":
     print(f"[0] contact of the CPU project: solref {np.round(g.contact_par['solref'], 4).tolist()}, solimp {np.round(g.contact_par['solimp'], 4).tolist()}; loaded frames on which the contact does not engage on the reference: {g.n_unengaged}")
@@ -78,7 +76,7 @@ g.reset_idx(torch.arange(N, device=dev), torch.as_tensor(frames[perm], device=de
 g.step(torch.zeros(N, nA, device=dev), auto_reset=False)
 d_perm = deg(g.qpos[:, g.adr].cpu().numpy()[:, ROT] - q_g[perm][:, ROT])
 sub = rng.choice(N, 6, replace=False)
-gs = FBWarpEnv(args.xml, args.clip, 6, device=args.device, ground=args.ground, action_mode="residual", rsi=False, horizon=10**9)
+gs = FBWarpEnv(args.xml, args.clip, 6, device=args.device, ground=args.ground, action_mode="residual", rsi=False, horizon=10**9, cpu=c_res)
 gs.reset_idx(torch.arange(6, device=dev), torch.as_tensor(frames[sub], device=dev))
 gs.step(torch.zeros(6, nA, device=dev), auto_reset=False)
 d_small = deg(gs.qpos[:, gs.adr].cpu().numpy()[:, ROT] - q_g[sub][:, ROT])
@@ -89,7 +87,7 @@ c_tq = c_res
 starts = [0, 150, 300, 450, 600]
 K = 25
 acts = rng.normal(0.0, 0.003, (K, len(starts), nA)).clip(-1, 1)
-gt = FBWarpEnv(args.xml, args.clip, len(starts), device=args.device, ground=args.ground, action_mode="residual", rsi=False, horizon=10**9)
+gt = FBWarpEnv(args.xml, args.clip, len(starts), device=args.device, ground=args.ground, action_mode="residual", rsi=False, horizon=10**9, cpu=c_res)
 gt.reset_idx(torch.arange(len(starts), device=dev), torch.as_tensor(starts, device=dev))
 traj_g = []
 for k in range(K):
@@ -109,7 +107,7 @@ print("     " + "   ".join(f"N={k+1}: {diff[k]:.1e} | {move[k]:.1f} deg" for k i
 
 # 6) speed
 nb = args.bench_envs
-gb = FBWarpEnv(args.xml, args.clip, nb, device=args.device, ground=args.ground, action_mode="torque")
+gb = FBWarpEnv(args.xml, args.clip, nb, device=args.device, ground=args.ground, action_mode="torque", cpu=c_res)
 a = torch.zeros(nb, nA, device=dev)
 for _ in range(5):
     gb.step(a)
